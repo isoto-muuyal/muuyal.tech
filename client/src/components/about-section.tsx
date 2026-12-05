@@ -1,8 +1,9 @@
 import { Clock, DollarSign, Handshake, Linkedin, Github } from "lucide-react";
-import contentData from "@/data/content.json";
+import { useSiteContent } from "@/contexts/site-content-context";
 import { useLanguage } from "@/contexts/language-context";
 
 export default function AboutSection() {
+  const contentData = useSiteContent();
   const { team } = contentData;
   const { t } = useLanguage();
 

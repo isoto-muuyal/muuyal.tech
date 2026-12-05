@@ -1,8 +1,9 @@
 import { Linkedin, Github, Twitter, MessageSquare } from "lucide-react";
-import contentData from "@/data/content.json";
+import { useSiteContent } from "@/contexts/site-content-context";
 import { useLanguage } from "@/contexts/language-context";
 
 export default function Footer() {
+  const contentData = useSiteContent();
   const { company, services } = contentData;
   const { t } = useLanguage();
 

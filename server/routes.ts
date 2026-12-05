@@ -1,27 +1,43 @@
 import type { Express } from "express";
-import { createServer, type Server } from "http";
+import { createServer, type IncomingHttpHeaders, type Server } from "http";
 import { storage } from "./storage";
 import { insertContactSubmissionSchema } from "@shared/schema";
 import { z } from "zod";
 import { EmailParams, MailerSend, Recipient, Sender } from "mailersend";
 import { log } from "./vite";
+import { CLIENT_EVENT_TYPES } from "@shared/analytics";
 import {
   appendAnalyticsEvent,
   getAnalyticsFilePath,
-  getClientIp,
-  getClientLocation,
+  getClientCountry,
+  isBotUserAgent,
+  parseRangeDays,
   readAnalyticsCsv,
   readAnalyticsEvents,
   renderAdminHtml,
+  resolveSource,
+  sanitizePath,
+  sanitizeTargetUrl,
+  summarizeAnalytics,
 } from "./analytics";
+import {
+  SiteContentValidationError,
+  getSiteContent,
+  resetSection,
+  saveContent,
+  saveLocales,
+} from "./site-content";
 
 const analyticsEventSchema = z.object({
-  eventType: z.enum(["page_entered", "button_clicked", "section_visited"]),
-  pagePath: z.string().min(1),
-  sectionId: z.string().optional().default(""),
-  buttonId: z.string().optional().default(""),
-  buttonLabel: z.string().optional().default(""),
-  referrer: z.string().optional().default(""),
+  eventType: z.enum(CLIENT_EVENT_TYPES),
+  sessionId: z.string().regex(/^[A-Za-z0-9-]{8,64}$/).optional().default(""),
+  pagePath: z.string().min(1).max(512),
+  sectionId: z.string().max(128).optional().default(""),
+  buttonId: z.string().max(256).optional().default(""),
+  buttonLabel: z.string().max(256).optional().default(""),
+  targetUrl: z.string().max(1024).optional().default(""),
+  referrer: z.string().max(1024).optional().default(""),
+  utmSource: z.string().max(128).optional().default(""),
 });
 
 function escapeHtml(value: string): string {
@@ -87,6 +103,29 @@ async function sendContactNotification(payload: {
   await mailerSend.email.send(emailParams);
 }
 
+/** Records a contact conversion. Analytics failures never break the contact flow. */
+async function trackContactSubmission(headers: IncomingHttpHeaders) {
+  if (isBotUserAgent(headers["user-agent"])) {
+    return;
+  }
+  try {
+    await appendAnalyticsEvent({
+      timestamp: new Date().toISOString(),
+      eventType: "contact_submitted",
+      sessionId: "",
+      pagePath: "/",
+      sectionId: "contact",
+      buttonId: "",
+      buttonLabel: "",
+      targetUrl: "",
+      referrer: "",
+      country: getClientCountry(headers),
+    });
+  } catch (error) {
+    console.error("Failed to record contact analytics event:", error);
+  }
+}
+
 function unauthorized(res: any) {
   res.set("WWW-Authenticate", 'Basic realm="Admin"');
   res.status(401).send("Authentication required");
@@ -127,21 +166,22 @@ function adminAuth(req: any, res: any, next: any) {
 export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/analytics", async (req, res) => {
     try {
+      if (isBotUserAgent(req.headers["user-agent"])) {
+        res.status(204).end();
+        return;
+      }
       const payload = analyticsEventSchema.parse(req.body);
       await appendAnalyticsEvent({
         timestamp: new Date().toISOString(),
         eventType: payload.eventType,
-        pagePath: payload.pagePath,
+        sessionId: payload.sessionId,
+        pagePath: sanitizePath(payload.pagePath),
         sectionId: payload.sectionId,
         buttonId: payload.buttonId,
         buttonLabel: payload.buttonLabel,
-        ipAddress: getClientIp(
-          (req.headers["x-forwarded-for"] as string | undefined) || (req.headers["x-real-ip"] as string | undefined),
-          req.socket.remoteAddress,
-        ),
-        location: getClientLocation(req.headers),
-        userAgent: String(req.headers["user-agent"] || ""),
-        referrer: payload.referrer,
+        targetUrl: sanitizeTargetUrl(payload.targetUrl),
+        referrer: resolveSource(payload.referrer, payload.utmSource, req.headers.host),
+        country: getClientCountry(req.headers),
       });
       res.status(204).end();
     } catch (error) {
@@ -159,6 +199,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const validatedData = insertContactSubmissionSchema.parse(req.body);
       const submission = await storage.createContactSubmission(validatedData);
       await sendContactNotification(validatedData);
+      await trackContactSubmission(req.headers);
       res.json({ success: true, id: submission.id });
     } catch (error) {
       if (error instanceof z.ZodError) {
@@ -195,11 +236,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/admin", adminAuth, async (_req, res) => {
+  app.get("/admin", adminAuth, async (req, res) => {
     try {
       const events = await readAnalyticsEvents();
-      res.type("html").send(renderAdminHtml(events));
-    } catch {
+      const summary = summarizeAnalytics(events, parseRangeDays(req.query.days));
+      res.type("html").send(renderAdminHtml(summary));
+    } catch (error) {
+      console.error("Failed to load analytics:", error);
       res.status(500).send("Failed to load analytics");
     }
   });
@@ -212,6 +255,61 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.send(csv);
     } catch {
       res.status(500).send("Failed to export analytics");
+    }
+  });
+
+  // Public: effective front page content and translations (also injected into index.html).
+  app.get("/api/site-content", async (_req, res) => {
+    try {
+      res.set("Cache-Control", "no-cache").json(await getSiteContent());
+    } catch (error) {
+      console.error("Failed to load site content:", error);
+      res.status(500).json({ success: false, message: "Failed to load site content" });
+    }
+  });
+
+  // Admin editor pages are client-rendered; gate them with the same Basic auth.
+  app.use(["/admin/content", "/admin/translations"], adminAuth);
+
+  const editableSections = {
+    content: saveContent,
+    locales: saveLocales,
+  } as const;
+
+  app.put("/admin/api/site-content/:section", adminAuth, async (req, res) => {
+    const section = req.params.section as keyof typeof editableSections;
+    const save = editableSections[section];
+    if (!save) {
+      res.status(404).json({ success: false, message: "Unknown section" });
+      return;
+    }
+    if (!req.is("application/json")) {
+      res.status(415).json({ success: false, message: "Expected application/json" });
+      return;
+    }
+    try {
+      res.json(await save(req.body));
+    } catch (error) {
+      if (error instanceof SiteContentValidationError) {
+        res.status(400).json({ success: false, message: "Validation failed", issues: error.issues });
+        return;
+      }
+      console.error(`Failed to save site ${section}:`, error);
+      res.status(500).json({ success: false, message: "Failed to save" });
+    }
+  });
+
+  app.delete("/admin/api/site-content/:section", adminAuth, async (req, res) => {
+    const section = req.params.section;
+    if (section !== "content" && section !== "locales") {
+      res.status(404).json({ success: false, message: "Unknown section" });
+      return;
+    }
+    try {
+      res.json(await resetSection(section));
+    } catch (error) {
+      console.error(`Failed to reset site ${section}:`, error);
+      res.status(500).json({ success: false, message: "Failed to reset" });
     }
   });
 

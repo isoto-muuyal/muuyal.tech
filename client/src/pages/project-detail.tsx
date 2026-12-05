@@ -3,9 +3,10 @@ import { ArrowLeft, ExternalLink, Github } from "lucide-react";
 import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import contentData from "@/data/content.json";
+import { useSiteContent } from "@/contexts/site-content-context";
 
 export default function ProjectDetail() {
+  const contentData = useSiteContent();
   const [, params] = useRoute("/project/:id");
   const projectId = params?.id;
 

@@ -1,10 +1,6 @@
 import { createContext, useContext, useEffect, useState, ReactNode } from "react";
-import enTranslations from "@/locales/en.json";
-import esTranslations from "@/locales/es.json";
-
-type Language = "en" | "es";
-
-type Translations = typeof enTranslations;
+import type { Language } from "@shared/site-content";
+import { useSiteData, type Translations } from "@/contexts/site-content-context";
 
 interface LanguageContextType {
   language: Language;
@@ -12,32 +8,45 @@ interface LanguageContextType {
   t: Translations;
 }
 
-const translations: Record<Language, Translations> = {
-  en: enTranslations,
-  es: esTranslations,
-};
+const STORAGE_KEY = "muuyal-language";
 
 const LanguageContext = createContext<LanguageContextType | undefined>(undefined);
 
-export function LanguageProvider({ children }: { children: ReactNode }) {
-  const [language, setLanguageState] = useState<Language>(() => {
-    const saved = localStorage.getItem("muuyal-language");
-    return (saved === "es" ? "es" : "en") as Language;
-  });
+function readSavedLanguage(): Language {
+  try {
+    return localStorage.getItem(STORAGE_KEY) === "es" ? "es" : "en";
+  } catch {
+    return "en";
+  }
+}
+
+type LanguageProviderProps = {
+  children: ReactNode;
+  /** Fixed language without reading or writing localStorage (admin preview). */
+  language?: Language;
+};
+
+export function LanguageProvider({ children, language: fixedLanguage }: LanguageProviderProps) {
+  const { locales } = useSiteData();
+  const [savedLanguage, setLanguageState] = useState<Language>(() => fixedLanguage ?? readSavedLanguage());
+  const language = fixedLanguage ?? savedLanguage;
 
   useEffect(() => {
-    localStorage.setItem("muuyal-language", language);
+    if (fixedLanguage) {
+      return;
+    }
+    try {
+      localStorage.setItem(STORAGE_KEY, language);
+    } catch {
+      // Storage unavailable; the choice lasts for this page load only.
+    }
     document.documentElement.lang = language;
-  }, [language]);
-
-  const setLanguage = (lang: Language) => {
-    setLanguageState(lang);
-  };
+  }, [fixedLanguage, language]);
 
   const value: LanguageContextType = {
     language,
-    setLanguage,
-    t: translations[language],
+    setLanguage: setLanguageState,
+    t: locales[language],
   };
 
   return (

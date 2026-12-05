@@ -2,7 +2,7 @@ import { ExternalLink, Github, Store, TrendingUp, Smartphone } from "lucide-reac
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Link } from "wouter";
-import contentData from "@/data/content.json";
+import { useSiteContent } from "@/contexts/site-content-context";
 import { useLanguage } from "@/contexts/language-context";
 
 const additionalProjectIcons = {
@@ -12,6 +12,7 @@ const additionalProjectIcons = {
 };
 
 export default function PortfolioSection() {
+  const contentData = useSiteContent();
   const { projects } = contentData;
   const { t } = useLanguage();
   

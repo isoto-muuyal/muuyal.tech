@@ -1,8 +1,9 @@
 import { Button } from "@/components/ui/button";
-import contentData from "@/data/content.json";
+import { useSiteContent } from "@/contexts/site-content-context";
 import { useLanguage } from "@/contexts/language-context";
 
 export default function HeroSection() {
+  const contentData = useSiteContent();
   const { company, technologies } = contentData;
   const { t } = useLanguage();
 

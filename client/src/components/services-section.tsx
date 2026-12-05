@@ -1,5 +1,5 @@
 import { Code, Bot, Brain, Users, Zap, Settings } from "lucide-react";
-import contentData from "@/data/content.json";
+import { useSiteContent } from "@/contexts/site-content-context";
 import { useLanguage } from "@/contexts/language-context";
 
 const iconMap = {
@@ -21,6 +21,7 @@ const colorMap = {
 };
 
 export default function ServicesSection() {
+  const contentData = useSiteContent();
   const { services } = contentData;
   const { t } = useLanguage();
 
@@ -38,9 +39,17 @@ export default function ServicesSection() {
         
         <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-8">
           {services.map((service) => {
-            const IconComponent = iconMap[service.icon as keyof typeof iconMap];
-            const colorClass = colorMap[service.color as keyof typeof colorMap];
-            const serviceTranslation = t.services[service.id as keyof typeof t.services] as any;
+            const IconComponent = iconMap[service.icon as keyof typeof iconMap] ?? Code;
+            const colorClass = colorMap[service.color as keyof typeof colorMap] ?? colorMap.primary;
+            // Services added in the admin have no translation entry; fall back to the content text.
+            const translated = (t.services as Record<string, unknown>)[service.id] as
+              | { title?: string; description?: string; features?: string[] }
+              | undefined;
+            const serviceTranslation = {
+              title: translated?.title ?? service.title,
+              description: translated?.description ?? service.description,
+              features: translated?.features ?? service.features,
+            };
             
             return (
               <div 
